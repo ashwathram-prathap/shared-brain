@@ -1,0 +1,180 @@
+#!/usr/bin/env python3
+"""Open Creator folders, list incoming clips and prepare independent working copies."""
+import argparse
+import csv
+import filecmp
+import os
+from pathlib import Path
+import re
+import shutil
+import subprocess
+import tempfile
+
+ROOT = Path(__file__).resolve().parents[1]
+INBOX = ROOT / "Inbox"
+REFS = ROOT / "References"
+FOLDERS = {
+    "1": REFS / "01 - Reels I like",
+    "2": REFS / "02 - Reels others sent",
+    "3": REFS / "03 - Creator advice",
+    "4": INBOX / "Footage",
+    "refs": REFS, "inbox": INBOX, "assets": INBOX / "Assets",
+    "briefs": INBOX / "Briefs", "projects": ROOT / "Projects",
+    "exports": ROOT / "Exports", "sounds": ROOT / "Sounds",
+}
+MEDIA = set(".mov .mp4 .m4v .webm .mkv .avi .mts .m2ts .mxf .3gp .mpg .mpeg "
+            ".wav .m4a .mp3 .flac .aac .aif .aiff .ogg .opus .caf .braw".split())
+
+
+def folder(key):
+    key = {"01":"1", "02":"2", "03":"3", "04":"4", "footage":"4"}.get(key, key)
+    return FOLDERS[key]
+
+
+def clips(base):
+    for directory, dirs, files in os.walk(base):
+        dirs[:] = sorted(d for d in dirs if not d.startswith("."))
+        for name in sorted(files):
+            path = Path(directory) / name
+            if not name.startswith(".") and not path.is_symlink() and path.suffix.lower() in MEDIA:
+                yield path
+
+
+def incoming(key):
+    if key in ("all", "inbox", "4", "04", "footage"):
+        yield from clips(FOLDERS["4"])
+        for p in sorted(INBOX.iterdir()):
+            if p.is_file() and not p.is_symlink() and not p.name.startswith(".") and p.suffix.lower() in MEDIA:
+                yield p
+    if key == "all":
+        yield from clips(REFS)
+    elif key not in ("inbox", "4", "04", "footage"):
+        yield from clips(folder(key))
+
+
+def copy_clip(src, dest):
+    # Publish only a complete copy. Linking the temporary copy never links the original.
+    target = dest / src.name
+    if target.is_symlink():
+        raise ValueError(f"Refusing linked destination {target}")
+    if target.exists():
+        if target.is_file() and filecmp.cmp(src, target, shallow=False):
+            print("Already present:", target.relative_to(ROOT))
+            return
+        raise ValueError(f"Different file already exists at {target}. Nothing overwritten.")
+    before = src.stat()
+    with tempfile.TemporaryDirectory(dir=dest, prefix=".clips-") as tmp:
+        working = Path(tmp) / src.name
+        shutil.copy2(src, working)
+        after = src.stat()
+        if (before.st_size, before.st_mtime_ns, before.st_ino) != (after.st_size, after.st_mtime_ns, after.st_ino):
+            raise ValueError(f"Still changing: {src}. Retry after the transfer finishes.")
+        os.link(working, target)
+    print("Copied:", target.relative_to(ROOT))
+
+
+def select_source(name, staging):
+    p = Path(name).expanduser()
+    if staging and not p.is_absolute():
+        if p.parts and p.parts[0] == "Inbox":
+            p = ROOT / p
+        else:
+            choices = [FOLDERS["4"] / p, INBOX / p] if p.parent == Path(".") else [FOLDERS["4"] / p]
+            matches = [f for f in choices if f.is_file()]
+            if len(matches) > 1:
+                raise ValueError(f"Two inbox files named {name}. Specify the full path.")
+            p = matches[0] if matches else choices[0]
+    if p.is_symlink() or not p.is_file() or p.suffix.lower() not in MEDIA:
+        raise ValueError(f"Expected an existing audio or video file: {name}")
+    p = p.resolve()
+    if staging and not (p.parent == INBOX or FOLDERS["4"] in p.parents):
+        raise ValueError(f"Stage originals only from Inbox/Footage or directly from Inbox: {name}")
+    return p
+
+
+def sort_reference(key, name):
+    dest = folder(key)
+    if dest not in [FOLDERS[k] for k in "123"] or dest.resolve() != dest:
+        raise ValueError("Choose a reference folder from 1 to 3")
+    p = Path(name).expanduser()
+    if not p.is_absolute():
+        p = (ROOT if p.parts and p.parts[0] == "References" else REFS) / p
+    src = select_source(p, False)
+    if REFS not in src.parents:
+        raise ValueError("Only files already in References can be moved")
+    target = dest / src.name
+    if src == target:
+        print("Already sorted:", target.relative_to(ROOT))
+        return
+    if target.exists() or target.is_symlink():
+        raise ValueError(f"Already exists: {target}. Nothing moved.")
+    subprocess.run(["/bin/mv", "-n", str(src), str(target)], check=True)
+    if src.exists() or not target.is_file():
+        raise ValueError(f"Could not move {src} without overwriting a file")
+    print("Sorted:", target.relative_to(ROOT))
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter,
+        usage="clips [FOLDER | list [FOLDER] | add 1-4 FILE... | sort 1-3 FILE... | stage VIDEO FILE...]",
+        epilog="""Folders match chats 1–4. Other choices include refs, inbox, briefs, assets, projects and exports.
+
+clips                        Open original footage in Finder
+clips 1                      Open personal reference Reels
+clips 2                      Open recommendations from others
+clips 3                      Open creator advice
+clips sounds                 Open the sound effects library
+clips list                   List incoming footage and references
+clips add 4 ~/Movies/A.mov   Copy a clip into Footage
+clips sort 1 A.mp4           Move References/A.mp4 into personal picks
+clips stage V01 A.mov        Copy the selected take into V01/Media for a requested edit""")
+    parser.add_argument("action", default="4", nargs="?")
+    parser.add_argument("args", nargs="*")
+    options = parser.parse_args()
+    cmd, args = options.action.lower(), options.args
+    if cmd == "list" and len(args) <= 1:
+        paths = list(incoming(args[0] if args else "all"))
+        for p in paths:
+            print(p.relative_to(ROOT))
+        print(f"{len(paths)} media file(s)")
+        return
+    if cmd == "sort" and len(args) >= 2:
+        for name in args[1:]:
+            sort_reference(args[0], name)
+        return
+    if cmd in ("add", "stage") and len(args) >= 2:
+        key, *names = args
+        sources = [select_source(n, cmd == "stage") for n in names]
+        if cmd == "stage":
+            video = key.upper()
+            with (ROOT / "Shared/Video Log.csv").open(encoding="utf-8-sig", newline="") as f:
+                logged = {row["Video"] for row in csv.DictReader(f)}
+            if not re.fullmatch(r"V[0-9]+", video) or video not in logged:
+                parser.error("Choose an existing video ID from Shared/Video Log.csv.")
+            project = ROOT / "Projects" / video
+            dest = project / "Media"
+            if project.is_symlink() or dest.is_symlink():
+                parser.error("Project and Media must be local folders.")
+            if not project.exists():
+                shutil.copytree(ROOT / "Projects/_Template", project, ignore=shutil.ignore_patterns(".*"))
+        else:
+            dest = folder(key)
+            if dest not in [FOLDERS[k] for k in "1234"]:
+                parser.error("Use add with a chat number from 1 to 4.")
+            if dest == FOLDERS["4"] and any(REFS in s.parents for s in sources):
+                parser.error("References are for study only.")
+        if not dest.is_dir() or dest.resolve() != dest:
+            parser.error(f"Missing or linked folder: {dest}")
+        for src in sources:
+            copy_clip(src, dest)
+        return
+    if args or cmd in ("add", "stage", "sort"):
+        parser.error("Use clips --help for usage.")
+    subprocess.run(["/usr/bin/open", str(folder(cmd))], check=True)
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except (OSError, ValueError, subprocess.CalledProcessError, KeyError) as err:
+        raise SystemExit(f"clips: {str(err).rstrip('.')}. Use clips --help for usage.")

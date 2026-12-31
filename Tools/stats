@@ -1,0 +1,31 @@
+#!/usr/bin/env python3
+"""Print the latest numbers from Analytics/. No arguments."""
+import csv
+from pathlib import Path
+A = Path(__file__).resolve().parents[1] / "Analytics"
+def rows(n):
+    with open(A / n, newline="") as f:
+        return list(csv.DictReader(f))
+def latest(data, keys):
+    out = {}
+    for r in sorted(data, key=lambda r: r["date_checked"]):
+        k = tuple(r[x] for x in keys)
+        prev = out.get(k)
+        out[k] = (r, prev[0] if prev else None)
+    return out
+def show(r, prev):
+    s = r["value"]
+    try:
+        s += f" ({float(r['value']) - float(prev['value']):+g} since {prev['date_checked']})"
+    except (TypeError, ValueError):
+        pass
+    return s
+print("ACCOUNTS")
+for (p, m, w), (r, prev) in sorted(latest(rows("account.csv"), ["platform", "metric", "window"]).items()):
+    print(f"{p} {m} [{w}] = {show(r, prev)}, checked {r['date_checked']}")
+print("\nPOSTS")
+st = latest(rows("post_stats.csv"), ["post_id", "metric"])
+for p in rows("posts.csv"):
+    vals = [f"{m} {show(r, prev)}" for (i, m), (r, prev) in st.items() if i == p["post_id"]]
+    seen = max((r["date_checked"] for (i, _), (r, _) in st.items() if i == p["post_id"]), default="never")
+    print(f"{p['post_id']} {p['published_toronto']} {p['topic']}: {', '.join(vals) or 'missing'} (checked {seen})")
