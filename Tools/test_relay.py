@@ -23,7 +23,7 @@ def claims(tmp):  # Rule: every stop has exactly one winner, under real concurre
 
 def decision(tmp):  # Rule: due exactly when all conditions hold. All combinations, both sides of the 120 s edge.
     relay.CLAIMS = tmp/"c2"; now = 2_000_000.0; relay.time.time = lambda: now
-    inside, n = str(relay.HOME/"Creator"), 0
+    relay.ROOTS = [tmp.resolve()]; inside, n = str(tmp), 0
     for taken, old, outside, tried, many, noreset, late in itertools.product([0, 1], [0, 1], [0, 1], [0, 1], [0, 1], [0, 1], [119, 120]):
         s = {"id": "a", "turn": "t", "cwd": "/" if outside else inside, "stopped": 5.0 if old else 15.0,
              "reset": None if noreset else now - late}
@@ -34,8 +34,8 @@ def decision(tmp):  # Rule: due exactly when all conditions hold. All combinatio
         n += 1
     return f"{n} of {n} decision cases"
 
-def daily(_):  # Rule: no 24 hours ever contains more than 3 resumes of one task.
-    s = {"id": "a", "cwd": str(relay.HOME/"Creator"), "stopped": 1.0, "reset": 1.0}
+def daily(tmp):  # Rule: no 24 hours ever contains more than 3 resumes of one task.
+    relay.ROOTS = [tmp.resolve()]; s = {"id": "a", "cwd": str(tmp), "stopped": 1.0, "reset": 1.0}
     relay.claimed = lambda: set()
     total = 0
     for seed in range(500):
@@ -71,6 +71,7 @@ def parsing(tmp):  # Rule: stopped only if the last turn event is a limit error;
     return "3000 random session histories"
 
 def matches_lean(tmp):  # Rule: the shipped claim() answers exactly like the Lean model it was proven on.
+    if not (Path.home()/".elan/bin/lean").exists(): return "SKIPPED, Lean is not installed"
     proof = Path(__file__).resolve().parent/"proofs/RelayClaim.lean"
     lean, r, total = Path.home()/".elan/bin/lean", random.Random(7), 0
     for n in range(20):
@@ -83,6 +84,7 @@ def matches_lean(tmp):  # Rule: the shipped claim() answers exactly like the Lea
     return f"{total} claims agree with the Lean model"
 
 def budget(tmp):  # Rule: the shipped limits answer like the proven Lean model, on both sides of every edge.
+    if not (Path.home()/".elan/bin/lean").exists(): return "SKIPPED, Lean is not installed"
     proof = Path(__file__).resolve().parent/"proofs/RelayBudget.lean"
     r, rows = random.Random(11), []
     for p, w, gap, e in itertools.product([0, 49, 50, 100], [0, 69, 70, 100], [None, 86399, 86400], [0, 1199, 1200]):
