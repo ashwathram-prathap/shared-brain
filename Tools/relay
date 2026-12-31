@@ -1,0 +1,3 @@
+#!/bin/sh
+# Codex tasks stopped at a usage limit: status, take, or let the Mac job resume them.
+exec /usr/bin/python3 "$(dirname "$0")/../engine/relay.py" "$@"

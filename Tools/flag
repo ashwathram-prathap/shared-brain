@@ -1,0 +1,3 @@
+#!/bin/sh
+# Flag something for another assistant: add, list, show, take, done.
+exec /usr/bin/python3 "$(dirname "$0")/../engine/flag.py" "$@"

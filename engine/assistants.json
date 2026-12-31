@@ -1,0 +1,146 @@
+{
+ "claude": {
+  "status": [
+   "claude",
+   "auth",
+   "status"
+  ],
+  "backup": "codex",
+  "public_only": false,
+  "consult": [
+   "-p",
+   "--tools",
+   "",
+   "--strict-mcp-config",
+   "--disable-slash-commands",
+   "--no-session-persistence",
+   "--effort",
+   "low",
+   "--output-format",
+   "text"
+  ],
+  "flag": [
+   "claude",
+   "-p",
+   "--model",
+   "sonnet",
+   "--tools",
+   "WebSearch,WebFetch",
+   "--allowedTools",
+   "WebSearch,WebFetch",
+   "--strict-mcp-config",
+   "--disable-slash-commands",
+   "--no-session-persistence"
+  ]
+ },
+ "codex": {
+  "status": [
+   "codex",
+   "login",
+   "status"
+  ],
+  "backup": "claude",
+  "public_only": false,
+  "consult": [
+   "exec",
+   "--ephemeral",
+   "--ignore-user-config",
+   "--sandbox",
+   "read-only",
+   "--skip-git-repo-check",
+   "-c",
+   "model_reasoning_effort=\"low\"",
+   "-o",
+   "{reply}",
+   "-"
+  ],
+  "flag": [
+   "codex",
+   "exec",
+   "--ephemeral",
+   "--ignore-user-config",
+   "--ignore-rules",
+   "--sandbox",
+   "read-only",
+   "--skip-git-repo-check",
+   "-c",
+   "model_reasoning_effort=\"low\"",
+   "--web-search",
+   "cached",
+   "--disable",
+   "apps",
+   "--disable",
+   "plugins",
+   "--disable",
+   "computer_use",
+   "--disable",
+   "browser_use",
+   "-o",
+   "{reply}",
+   "-"
+  ]
+ },
+ "gemini": {
+  "status": [
+   "agy",
+   "login",
+   "--status"
+  ],
+  "backup": "kiro",
+  "public_only": true,
+  "model_list": [
+   "models"
+  ],
+  "model_match": "(?i)\\bgemini-[a-z0-9.-]+",
+  "model_prefer": "flash",
+  "consult": [
+   "--sandbox",
+   "--mode",
+   "plan",
+   "--disable-slash-commands",
+   "--model",
+   "{model}",
+   "--print-timeout",
+   "90s",
+   "-p",
+   "{prompt}"
+  ],
+  "flag": [
+   "agy",
+   "--sandbox",
+   "--mode",
+   "plan",
+   "--disable-slash-commands",
+   "--print-timeout",
+   "150s",
+   "-p",
+   "{prompt}\nDo not run commands or open files. Use web search only."
+  ]
+ },
+ "kiro": {
+  "status": [
+   "kiro-cli",
+   "whoami"
+  ],
+  "backup": "gemini",
+  "public_only": true,
+  "home_env": "KIRO_HOME",
+  "consult": [
+   "chat",
+   "--no-interactive",
+   "--trust-tools=",
+   "--wrap",
+   "never",
+   "{prompt}"
+  ],
+  "flag": [
+   "kiro-cli",
+   "chat",
+   "--no-interactive",
+   "--trust-tools=",
+   "--wrap",
+   "never",
+   "{prompt}"
+  ]
+ }
+}
