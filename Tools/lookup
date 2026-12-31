@@ -1,0 +1,468 @@
+#!/usr/bin/env python3
+"""Look things up in the Creator notes instead of loading them all.
+
+  lookup task edit dead air   Task sources, corrections, gaps and evidence previews (local only).
+  lookup matches dead air     All matching locations in rank order.
+  lookup dead air            Best matching entries, each with its file and line.
+  lookup corrections         Everything the owner has corrected. Run before drafting.
+  lookup get A25             A whole section by its ID or heading words.
+  lookup get Shared/Tastebook.md:42     The whole entry at that line.
+  lookup map                 Which files exist and what their sections are.
+  lookup index               Rule files, skills and tools, one line each.
+  lookup --public TOPIC      Only public reference material (required for Gemini and Kiro).
+
+Options: -n N results (default 6), --max N characters (default 3500).
+
+The files are read fresh on every run, so there is no index to update and no second
+copy of any fact. Matching is by words, not meaning: if nothing fits, try other words.
+"""
+import argparse
+import csv
+import io
+import math
+import os
+import re
+import sys
+from collections import Counter
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+TYPES = {".md", ".csv", ".txt"}
+
+# What Gemini and Kiro may see: listed files only, then entries naming a person are dropped.
+# The platform guides stay out: they record which accounts are signed in.
+PUBLIC_FILES = {"Shared/Meme Watch.md", "Shared/Meme Rights.md", "Shared/Reaction Book.md"}
+PUBLIC_SECTIONS = {"Shared/Tastebook.md": {"Reference breakdowns", "Creator advice to test"}}
+# Never shown to public-only assistants. Names live in .private-terms (one pattern per line), outside the code.
+PRIVATE_PATTERNS = [r"signed.in", r"[\w.+-]+@[\w-]+\.\w+", r"\b\d{3}[-. ]\d{3}[-. ]\d{4}\b", "recruit",
+                    "interview", "applicat", "password", "offer letter"]
+
+
+def never_public(root=ROOT):
+    """None when the names list is missing or empty: then nothing is public."""
+    try:
+        names = [x for x in (root / ".private-terms").read_text().splitlines() if x.strip()]
+    except OSError:
+        return None
+    return re.compile("(?i)" + "|".join(names + PRIVATE_PATTERNS)) if names else None
+
+
+NEVER_PUBLIC = never_public()
+EMAIL_OR_PHONE = re.compile(r"[\w.+-]+@[\w-]+\.\w+|\b\d{3}[-. ]\d{3}[-. ]\d{4}\b")
+
+STOP = set("a an and are as at be by do does for from how i if in is it its me my of on or our should "
+           "that the their them there this to use was we what when which who why will with you your "
+           "can about any have has he his him say says said".split())
+SAME = [("emoji", "sticker"), ("caption", "text", "subtitle"), ("hook", "opening", "opener"),
+        ("meme", "reaction"), ("humour", "humor", "joke", "funny"), ("cut", "edit", "pace", "pacing"),
+        ("voice", "tone", "persona", "brand")]
+# Notes that state what we do count for more than observations, logs and drafts.
+WEIGHT = [("Shared/Tastebook.md", 1.25), ("Shared/Story Bank.md", 1.25), ("Shared/Playbook.md", 1.25),
+          ("Shared/Editing Plan.md", 1.25), ("Shared/Channel Brief.md", 1.25), ("Shared/Claude Updates.md", 0.8),
+          ("Shared/LinkedIn/Drafts.md", 0.8), ("Shared/X/Drafts.md", 0.8), ("References/", 0.7)]
+HEADING = re.compile(r"(#{1,6}) +(.*)")
+ITEM = re.compile(r"([-*+]|\d+\.) ")
+
+
+def starts_entry(line, previous_blank, in_fence, table):
+    """True where a new entry begins. Every other line stays with the entry above it."""
+    if in_fence:
+        return False
+    if HEADING.match(line) or ITEM.match(line):
+        return True
+    if line.startswith("|"):
+        return not table or not re.match(r"\|[\s:|-]+$", line)
+    return previous_blank and bool(line.strip()) and not line[0].isspace()
+
+
+def split(name, body):
+    """Cut one file into (first line number, text). Joining the texts gives the file back."""
+    lines = body.splitlines(keepends=True)
+    cuts, blank, fence = [], True, False
+    if name.endswith(".csv"):
+        reader = csv.reader(io.StringIO(body, newline=""))
+        cuts, at = [], 0
+        lines = io.StringIO(body, newline="").readlines()
+        try:
+            for _ in reader:
+                cuts.append(at)
+                at = reader.line_num
+        except csv.Error:
+            cuts = list(range(len(lines)))
+    else:
+        for i, line in enumerate(lines):
+            table = i > 0 and lines[i - 1].startswith("|")
+            if starts_entry(line.rstrip("\r\n"), blank, fence, table):
+                cuts.append(i)
+            if line.lstrip().startswith("```"):
+                fence = not fence
+            blank = not line.strip()
+    if lines and (not cuts or cuts[0] != 0):
+        cuts.insert(0, 0)
+    return [(a + 1, "".join(lines[a:b])) for a, b in zip(cuts, cuts[1:] + [len(lines)])]
+
+
+def raw_source(rel):
+    """Saved source text such as video transcripts, and the flag index of unverified reports."""
+    if rel.as_posix() == "Shared/Flags.md":
+        return True
+    return rel.parts[0] == "References" and rel.suffix.lower() == ".txt"
+
+
+def note_files(root):
+    found = []
+    for p in root.rglob("*"):
+        rel = p.relative_to(root)
+        if (p.suffix.lower() in TYPES and not p.stem.endswith(("-LICENSE", "-MIT")) and p.is_file() and not p.is_symlink()
+                and not any(x.startswith(".") for x in rel.parts)
+                and rel.parts[:2] != ("Projects", "_Template")
+                and not raw_source(rel)):
+            found.append(rel.as_posix())
+    return sorted(found)
+
+
+class Entry:
+    def __init__(self, name, line, text, path, header):
+        self.name, self.line, self.text, self.path, self.header = name, line, text.rstrip(), path, header
+        self.public = False
+        self.end = line + max(len(io.StringIO(text, newline="").readlines()), 1) - 1
+
+    @property
+    def correction(self):
+        return self.name == "Shared/Tastebook.md" and any(h.startswith("Owner corrections") for h in self.path)
+
+    @property
+    def private(self):
+        return any(h.lower().startswith("keep private") for h in self.path)
+
+    @property
+    def where(self):
+        return f"{self.name}:{self.line}"
+
+    @property
+    def date(self):
+        for s in [self.text, *reversed(self.path)]:
+            m = re.search(r"\b20\d\d-\d\d-\d\d\b", s)
+            if m:
+                return m.group()
+        return ""
+
+    @property
+    def heading_only(self):
+        return bool(HEADING.match(self.text)) and "\n" not in self.text
+
+
+def opts_in(body):
+    """A file opens itself to public-only assistants with a front matter line: public: true."""
+    m = re.match(r"---\r?\n(.*?)\r?\n---\r?\n", body, re.S)
+    return bool(m and re.search(r"(?m)^public:[ \t]*true[ \t]*\r?$", m[1]))
+
+
+def first_line(path):
+    """One line saying what a script is, from its docstring or first comment."""
+    lines = path.read_text(errors="replace").splitlines()[1:6]
+    for x in lines:
+        x = x.strip().lstrip('#"').rstrip('"').strip()
+        if x and not x.startswith(("set ", "import ")):
+            return x
+    return ""
+
+
+def index(root):
+    """What exists, one line each, read from the files themselves. Nothing to register."""
+    out = ["Rules (read the file before that work):"]
+    for p in sorted((root / "Rules").glob("*.md")):
+        first = p.read_text(errors="replace").split("\n", 1)[0]
+        out.append(f"- Rules/{p.name}: " + (first[6:] if first.startswith("When: ") else "MISSING a When: line"))
+    out.append("Skills:")
+    for p in sorted((root / "Skills").glob("*/SKILL.md")):
+        m = re.search(r"(?m)^description:[ \t]*(.+)$", p.read_text(errors="replace"))
+        out.append(f"- Skills/{p.parent.name}: " + (m[1].split(". ")[0][:90] if m else "MISSING a description"))
+    out.append("Tools:")
+    for p in sorted((root / "Tools").iterdir()):
+        if p.is_file() and not p.suffix and not p.name.startswith((".", "test_")):
+            out.append(f"- Tools/{p.name}: " + (first_line(p)[:90] or "MISSING a description line"))
+    return "\n".join(out) + "\n"
+
+
+def entries(root):
+    out = []
+    for name in note_files(root):
+        body = (root / name).read_text(encoding="utf-8-sig", errors="replace")
+        path, header = [], ""
+        public = opts_in(body)
+        for line, text in split(name, body):
+            first = text.split("\n", 1)[0].rstrip("\r")
+            m = HEADING.match(first) if name.endswith(".md") else None
+            if m:
+                level = len(m.group(1))
+                path = [h for h in path if h[0] < level] + [(level, m.group(2))]
+            if name.endswith(".csv") and line == 1:
+                header = first
+            elif name.endswith(".md"):
+                if not first.startswith("|"):
+                    header = ""
+                elif not header:
+                    header = first
+            out.append(Entry(name, line, text, [h for _, h in path], header))
+            out[-1].public = public
+    return out
+
+
+def is_public(e):
+    if NEVER_PUBLIC is None:
+        return False
+    listed = e.public or e.name in PUBLIC_FILES or bool(PUBLIC_SECTIONS.get(e.name, set()) & set(e.path))
+    # The page title names the channel, so only the headings under it are screened.
+    return listed and not e.private and not NEVER_PUBLIC.search("\n".join([*e.path[1:], e.header, e.text]))
+
+
+def visible(all_entries, public):
+    """The only entries any command may print."""
+    if public:
+        return [e for e in all_entries if is_public(e)]
+    return [e for e in all_entries if not e.private and not EMAIL_OR_PHONE.search(e.text)]
+
+
+def words(s):
+    out = []
+    for w in re.findall(r"[a-z0-9]+", s.lower()):
+        if w in STOP:
+            continue
+        for end in ("ing", "ed", "es", "s"):
+            if w.endswith(end) and len(w) - len(end) >= 3 and not w.endswith("ss"):
+                w = w[:-len(end)]
+                break
+        out.append(w[:-1] if len(w) > 3 and w.endswith("e") else w)
+    return out
+
+
+def bm25(query, docs, k1=1.5, b=0.75):
+    """Okapi BM25. query: {word: weight}. docs: list of word lists. One score per doc."""
+    if not docs:
+        return []
+    n, mean = len(docs), sum(map(len, docs)) / len(docs) or 1
+    have = Counter(w for d in docs for w in set(d))
+    scores = []
+    for d in docs:
+        tf, total = Counter(d), 0.0
+        for w, weight in query.items():
+            if tf[w]:
+                idf = math.log(1 + (n - have[w] + 0.5) / (have[w] + 0.5))
+                total += weight * idf * tf[w] * (k1 + 1) / (tf[w] + k1 * (1 - b + b * len(d) / mean))
+        scores.append(total)
+    return scores
+
+
+def search(pool, text):
+    """[(score, entry)] best first. A related word counts for less than the word asked."""
+    query = {w: 1.0 for w in words(text)}
+    for group in SAME:
+        stems = [words(g)[0] for g in group]
+        if any(s in query for s in stems):
+            for s in stems:
+                query.setdefault(s, 0.35)
+    pool = [e for e in pool if not e.heading_only]
+    docs = [words(e.text + " " + " ".join(e.path[1:]) + " " + Path(e.name).stem) for e in pool]
+    scores = [s * weight(e) for s, e in zip(bm25(query, docs), pool)]
+    hits = [(s, e) for s, e in zip(scores, pool) if s > 0]
+    # Ties go to the newer note.
+    hits.sort(key=lambda h: (h[1].name, h[1].line))
+    hits.sort(key=lambda h: h[1].date, reverse=True)
+    hits.sort(key=lambda h: round(h[0], 6), reverse=True)
+    return hits
+
+
+def weight(e):
+    if e.correction:
+        return 1.5
+    if "Reference breakdowns" in e.path or "Creator advice to test" in e.path:
+        return 1.0
+    return next((w for prefix, w in WEIGHT if e.name.startswith(prefix)), 1.0)
+
+
+def block(e, limit, seen=()):
+    head = f"[{e.where}] " + " > ".join(e.path[1:] or e.path)
+    header = e.header if (e.name, e.header) not in seen and e.header != e.text.split("\n")[0] else ""
+    body = (header + "\n" if header else "") + e.text
+    if len(body) > limit:
+        body = body[:limit].rstrip() + f" … (rest: lookup get '{e.where}')"
+    return head + "\n" + body + "\n"
+
+
+def show_search(pool, text, count, budget):
+    hits = search(pool, text)
+    if not hits:
+        return "No match. Try other words, or: lookup map\n"
+    best = hits[0][0]
+    asked = set(words(text))
+    # A correction sharing one common word with the question is noise; ask for two.
+    fixes = [e for s, e in hits if e.correction and s >= 0.4 * best
+             and len(asked & set(words(e.text))) >= min(2, len(asked))][:3]
+    rest, per = [], Counter()
+    for _, e in hits:
+        part = (e.name, tuple(e.path))
+        if e not in fixes and per[part] < 2 and len(rest) < max(count - len(fixes), 0):
+            rest.append(e)
+            per[part] += 1
+    out, shown, seen = "", [], set()
+    if fixes:
+        out += "OWNER CORRECTIONS (these beat everything below)\n"
+    for i, e in enumerate(fixes + rest):
+        if fixes and i == len(fixes):
+            out += "OTHER MATCHES\n"
+        piece = block(e, 700, seen)
+        if shown and len(out) + len(piece) > budget:
+            break
+        out += piece + "\n"
+        shown.append(e)
+        seen.add((e.name, e.header))
+    more = [e.where for _, e in hits if e not in shown]
+    if more:
+        out += "Also mentioned in: " + "; ".join(more[:8]) + "\n"
+    return out
+
+
+def show_get(pool, what, budget):
+    at = re.fullmatch(r"(.+):(\d+)", what)
+    if at:
+        for e in pool:
+            if e.name == at[1] and e.line <= int(at[2]) <= e.end:
+                return block(e, budget)
+        return "Nothing at that line.\n"
+    want = re.compile(r"(?i)(?<![\w])" + re.escape(what) + r"(?![\w])")
+    heads = [e for e in pool if HEADING.match(e.text) and want.search(e.text.split("\n")[0])]
+    if not heads:
+        rows = [e for e in pool if want.search(e.text.split("\n")[0])]
+        return "".join(block(e, budget) for e in rows[:5]) or "Not found. Try: lookup " + what + "\n"
+    out = ""
+    for h in heads:
+        depth = len(h.path)
+        part = [e for e in pool if e.name == h.name and e.line >= h.line and e.path[:depth] == h.path]
+        out += f"[{h.where}]\n" + "\n".join(e.text for e in part) + "\n\n"
+    if len(out) > budget:
+        out = out[:budget] + f"\n… cut at {budget} characters. Use --max {len(out) + 100} for all of it.\n"
+    return out
+
+
+def show_map(pool, budget):
+    files = {}
+    for e in pool:
+        heads = files.setdefault(e.name, [])
+        if len(e.path) >= 2 and HEADING.match(e.text) and len(HEADING.match(e.text)[1]) == 2:
+            heads.append(e.path[-1][:40])
+    out = ""
+    for name, heads in files.items():
+        if name.startswith("References/") and "/A" in name:
+            continue
+        more = f" +{len(heads) - 6} more" if len(heads) > 6 else ""
+        out += name + (": " + "; ".join(heads[:6]) + more if heads else "") + "\n"
+    out += "Plus one folder of notes per reference video under References/ (lookup get A25).\n"
+    return out[:budget]
+
+
+# A task guide is a reading plan. A hit does not establish that a claim is current.
+VIDEO = ("Channel Brief", "Story Bank", "Daily Feed", "Video Log.csv", "Playbook")
+WRITE = ("principles", "Story Bank", "Channel Brief", "Playbook")
+TASKS = {
+    "idea": VIDEO + ("Collaborations",),
+    "hook": VIDEO + ("principles",),
+    "script": VIDEO + ("principles", "Editing Plan"),
+    "edit": VIDEO + ("Editing Plan", "Reaction Book", "Meme Rights", "sounds"),
+    "review": ("review", "Playbook", "Editing Plan"),
+    "collab": VIDEO + ("Collaborations",),
+    "trial": VIDEO + ("Trial Reels", "Trial Log.csv", "Posting playbook"),
+    "x": WRITE + ("X/Workflow", "X/Drafts"),
+    "linkedin": WRITE + ("LinkedIn/Workflow", "LinkedIn/Drafts"),
+    "publish": ("Posting playbook", "Video Log.csv", "Trial Reels", "TikTok Guide", "YouTube Guide"),
+    "fact": ("Story Bank", "Daily Feed", "Video Log.csv", "Claude Updates"),
+}
+SPECIAL = {"principles": "Skills/content-principles/SKILL.md", "sounds": "Sounds/README.md",
+           "review": "References/Review guide.md"}
+
+
+def task_guide(pool, task, topic, count, budget):
+    if task not in TASKS or not words(topic):
+        return "Usage: lookup task <" + "|".join(TASKS) + "> <topic>\n"
+    names = ["Shared/Handoff.md", "Shared/Tastebook.md"]
+    for item in TASKS[task]:
+        names.append(SPECIAL.get(item, "Shared/" + item + ("" if item.endswith(".csv") else ".md")))
+    present = {e.name for e in pool if not e.heading_only and e.text.strip()}
+    ranked = [e for _, e in search(pool, topic)]
+    fixes = [e for e in ranked if e.correction]
+    lines = ["Reading plan only. Open originals with Tools/lookup get FILE:LINE. Check dates and conflicts.",
+             "Read Tools/lookup corrections in full. User corrections take priority over older claims."]
+    if task in ("hook", "script", "x", "linkedin"):
+        lines.append("Before drafting, read all corrections and the writing principles (Content principles, Owner voice), then look up everything on the topic.")
+    if task in ("hook", "script", "edit", "review", "idea", "collab"):
+        lines.append("Check Viewer psychology and Applying Chat 03 advice. Follow linked studies to timestamps. Separate tests from results.")
+    if task == "edit":
+        lines.append("Open the project brief, transcript and editor-notes. Check rights before selecting assets.")
+    lines.append("SOURCE CHECK • no match means unknown. Search alternate wording before dropping a claim.")
+    for name in names:
+        hits = [str(e.line) for e in ranked if e.name == name and not e.correction]
+        status = "missing or unavailable" if name not in present else "no keyword match"
+        if hits:
+            status = "lines " + ", ".join(hits[:3]) + (f" (+{len(hits)-3} more)" if len(hits)>3 else "")
+        lines.append(f"{name} — {status}")
+    lines.append("MATCHING CORRECTIONS • open all")
+    lines.extend(block(e, 220) for e in fixes)
+    if not fixes:
+        lines.append("No direct match. Check the full corrections list.")
+    lines.append("EVIDENCE • compare with corrections above. Hand off claim, source, uncertainty and next action.")
+    # Show one result per file before any repeats. Always account for omitted hits.
+    other = [e for e in ranked if not e.correction]
+    first = {}
+    for e in other:
+        first.setdefault(e.name, e)
+    selected = list(first.values())
+    selected.extend(e for e in other if first[e.name] is not e)
+    used = shown = 0
+    for e in selected:
+        piece = block(e, 360)
+        if shown >= count or used + len(piece) > budget:
+            break
+        lines.append(piece)
+        used += len(piece)
+        shown += 1
+    lines.append(f"Evidence previews {shown}/{len(other)}. Corrections shown separately: {len(fixes)}.")
+    if shown < len(other):
+        lines.append("Use lookup matches <topic> for every matching location, including possible counterexamples.")
+    return "\n".join(lines) + "\n"
+
+
+def run(argv, root=ROOT):
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("topic", nargs="*")
+    ap.add_argument("--public", action="store_true")
+    ap.add_argument("-n", type=int, default=6)
+    ap.add_argument("--max", type=int, default=0)
+    o = ap.parse_args(argv)
+    public = o.public or os.getenv("CREATOR_LOOKUP_PUBLIC") == "1"
+    if not o.topic:
+        ap.print_help()
+        return ""
+    if o.topic == ["index"]:
+        return index(root)
+    pool = visible(entries(root), public)
+    verb, rest = o.topic[0], " ".join(o.topic[1:])
+    if verb == "task":
+        if public:
+            return "Task guides are local only. Use --public with a topic.\n"
+        return task_guide(pool, rest.partition(" ")[0].lower(), rest.partition(" ")[2], o.n, o.max or 3500)
+    if verb == "matches" and rest:
+        return "".join(e.where + "\n" for _, e in search(pool, rest)) or "No match. Try other words.\n"
+    if verb == "map" and not rest:
+        return show_map(pool, o.max or 4000)
+    if verb == "corrections" and not rest:
+        fixes = [e for e in pool if e.correction and not e.heading_only]
+        if not fixes:
+            return "No corrections visible.\n"
+        return "\n".join(f"- ({e.where}) " + e.text.removeprefix("- ") for e in fixes) + "\n"
+    if verb == "get" and rest:
+        return show_get(pool, rest, o.max or 6000)
+    return show_search(pool, " ".join(o.topic), o.n, o.max or 3500)
+
+
+if __name__ == "__main__":
+    sys.stdout.write(run(sys.argv[1:]))
