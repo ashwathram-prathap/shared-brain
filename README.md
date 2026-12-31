@@ -1,0 +1,58 @@
+# shared-brain
+
+One set of notes and tools that four AI assistants (Claude, Codex, Gemini, Kiro) share, built so that each one loads very little at the start of a chat and looks the rest up.
+
+**This was built with AI assistants.** A person set the goals, made the decisions and supplied the corrections. AI assistants wrote the code, tests and proofs.
+
+This repository is a cleaned copy of a private working folder. The code is the real code with names removed. Every note in it is a blank template or made-up sample data.
+
+## What is here
+
+| Piece | What it does |
+|---|---|
+| `Tools/lookup` | Searches the notes and returns only the matching entries. Corrections come first. |
+| `Tools/context` | The short read at the start of a chat: open handoff items, headings and an index. |
+| `Tools/consult` | One short question from one assistant to another. |
+| `Tools/flag` | One assistant tells another about something. A Mac job has it checked, with no way to change anything. |
+| `Tools/relay` | Resumes a Codex task that stopped at a usage limit, within spending limits. |
+| `Tools/check` | Runs every test and fails if startup grows past its limit. |
+| `Tools/stats`, `Tools/clips`, `Tools/transcribe` | Own analytics from CSV files, safe working copies of video clips, local transcripts. |
+| `extras/` | A screen recorder for real test runs, and the Blender script for a pixel-glasses intro. |
+| `Tools/proofs`, `Tools/lookup_proofs.lean` | Lean 4 proofs of the parts where a mistake would matter. |
+
+Adding a note, rule, tool, skill or assistant takes one step: [ADDING.md](ADDING.md).
+
+## Results
+
+Measured in characters on the private folder, not tokens, time or answer quality. See [the speed log](docs/speed-log.md).
+
+| Read at the start of a chat | Before | After |
+|---|---|---|
+| Claude | 70,432 | 20,753 |
+| Codex | 66,945 | 19,622 |
+| Gemini and Kiro | 4,391 | 2,475 |
+| Extra before drafting | 364,511 to 403,107 | 26,088 to 39,021 |
+
+Instruction files are only part of what an assistant loads. Tool definitions and long chats cost more, and this repository does not shrink them.
+
+## What is proven, tested and not checked
+
+- **Proven in Lean, about a model of the code:** splitting notes into entries loses nothing; private entries never pass the public filter; a stopped task never gets two owners; automatic resumes are at least 24 hours apart. No `sorry`, only Lean's standard axioms.
+- **Tested against the real code:** the Python is compared with the Lean models and with values worked out by hand.
+- **Not checked:** whether word-matching finds every relevant note, whether answers got better, and anything on Linux or Windows.
+
+## Try it
+
+Needs Python 3 and macOS. Clone to `~/Creator`, then:
+
+```bash
+Tools/check
+```
+
+```bash
+Tools/lookup index
+```
+
+The Lean tests run if `~/.elan/bin/lean` exists. `consult` and `flag` need each assistant's own command line tool, signed in. `engine/` holds the background job code and `assistants.json`, the commands used to start each assistant. Read them before running them.
+
+No license has been chosen yet.
