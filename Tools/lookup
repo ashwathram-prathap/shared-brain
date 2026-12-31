@@ -453,12 +453,13 @@ def run(argv, root=ROOT):
     if verb == "matches" and rest:
         return "".join(e.where + "\n" for _, e in search(pool, rest)) or "No match. Try other words.\n"
     if verb == "map" and not rest:
-        return show_map(pool, o.max or 4000)
+        return show_map(pool, o.max or 8000)
     if verb == "corrections" and not rest:
         fixes = [e for e in pool if e.correction and not e.heading_only]
         if not fixes:
             return "No corrections visible.\n"
-        return "\n".join(f"- ({e.where}) " + e.text.removeprefix("- ") for e in fixes) + "\n"
+        return (f"From {fixes[0].name}. Line number in brackets: lookup get FILE:LINE\n"
+                + "\n".join(f"- ({e.line}) " + e.text.removeprefix("- ") for e in fixes) + "\n")
     if verb == "get" and rest:
         return show_get(pool, rest, o.max or 6000)
     return show_search(pool, " ".join(o.topic), o.n, o.max or 3500)

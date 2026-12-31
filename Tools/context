@@ -109,6 +109,7 @@ def brief(name, text):
     head, *entries = re.split(r"(?m)^(?=## )", text)
     if name in ("Shared/Daily Feed.md", "Shared/Claude Updates.md"):
         keep = entries[:2]
+        head = head.split("\n", 1)[0] + "\n\n"  # the rest of the preamble is for whoever edits the file
     elif name == "Shared/Handoff.md":
         keep = [e for i, e in enumerate(entries) if i < 5 or re.search(r"\bOPEN\b", e.splitlines()[0])]
     elif name == "Shared/Story Bank.md":
