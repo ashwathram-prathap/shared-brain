@@ -1,0 +1,215 @@
+#!/usr/bin/env python3
+"""Print the Creator folder's current notes in as few reads as possible. Drafting uses Tools/lookup instead.
+
+  context                 Everything, part 1. The last line gives the next command.
+  context --part 2        The next part.
+  context --have ID       Only changed notes and sections from the previous read.
+  context --start         Startup reading only. Not a substitute for draft review.
+  context --full          Also old log entries in full.
+  context --codex         Leave out AGENTS.md and CLAUDE.md, which Codex loads itself.
+
+Reads files fresh. Local receipts hold file names and section checksums only.
+Hidden to save space: empty
+Tastebook fields, its blank template, and the text of older log entries (their
+headings are shown).
+"""
+import argparse
+import re
+import hashlib
+import json
+import os
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+TYPES = {".md", ".csv", ".txt"}
+FIRST = ["AGENTS.md", "CLAUDE.md", "Shared/Tastebook.md", "Shared/Story Bank.md",
+         "Shared/Channel Brief.md", "Shared/Playbook.md", "Shared/Handoff.md",
+         "Shared/Daily Feed.md"]
+BY_NAME = ("Transcripts", "Archive", "Exports", "Analytics")  # listed, not printed
+LOGS = {"Shared/Handoff.md": 6, "Shared/Claude Updates.md": 5}  # newest entries kept in full
+PART = 30000  # characters, below the point where tools cut long output
+START_BUDGET = 16000  # characters; Tools/check fails above this
+START = ["Shared/Handoff.md", "Shared/Daily Feed.md", "Shared/Story Bank.md",
+         "Shared/Claude Updates.md"]
+CACHE = ROOT / ".context-cache"
+
+
+def digest(data):
+    return hashlib.blake2b(data.encode(), digest_size=12).hexdigest()
+
+
+def prior(key):
+    if not re.fullmatch("[0-9a-f]{24}", key):
+        return {}
+    try:
+        data = (CACHE / key).read_text()
+        if digest(data) == key:
+            return json.loads(data)
+    except (OSError, ValueError, UnicodeError):
+        pass
+    return {}
+
+
+def save(data, key):
+    try:
+        CACHE.mkdir(mode=0o700, exist_ok=True)
+        if CACHE.is_symlink():
+            return False
+        with tempfile.NamedTemporaryFile(dir=CACHE, mode="w", delete=False) as tmp:
+            tmp.write(data)
+        os.replace(tmp.name, CACHE / key)
+        for p in sorted(CACHE.glob("?" * 24), key=lambda p:p.stat().st_mtime, reverse=True)[64:]:
+            if re.fullmatch("[0-9a-f]{24}", p.name) and p.is_file() and not p.is_symlink():
+                p.unlink(missing_ok=True)
+        return True
+    except OSError:
+        return False
+
+
+def sections(name, body):
+    if not name.endswith(".md"):
+        return [body]
+    return [s for s in re.split(r"(?m)^(?=#{2,3} )", body) if s]
+
+
+def note_files():
+    found = []
+    for p in ROOT.rglob("*"):
+        rel = p.relative_to(ROOT)
+        if (p.suffix.lower() in TYPES and p.is_file() and not p.is_symlink()
+                and not any(x.startswith(".") for x in rel.parts)
+                and not p.stem.endswith(("-LICENSE", "-MIT"))
+                and rel.parts[:2] != ("Projects", "_Template")):
+            found.append(rel.as_posix())
+    return sorted(found, key=lambda f: (FIRST.index(f) if f in FIRST else len(FIRST), f))
+
+
+def shorten(name, text):
+    if name == "Shared/Tastebook.md":
+        text = re.split(r"(?m)^## Template\s*$", text)[0]
+        text = re.sub(r"(?m)^- [^:\n]+:[ \t]*\n(?![ \t]+\S)", "", text)
+    if name in LOGS:
+        head, *entries = re.split(r"(?m)^(?=## )", text)
+        keep, old = [], []
+        for i, e in enumerate(entries):
+            title = e.splitlines()[0]
+            (keep if i < LOGS[name] or re.search(r"\bOPEN\b", title) else old).append(e)
+        text = head + "".join(keep)
+        if old:
+            text += "\nOlder entries, headings only (--full shows them):\n"
+            text += "".join("- " + e.splitlines()[0][3:] + "\n" for e in old)
+    return re.sub(r"\n{3,}", "\n\n", text).strip() + "\n"
+
+
+def brief(name, text):
+    """The short startup view. Everything left out stays in the file and in Tools/lookup."""
+    head, *entries = re.split(r"(?m)^(?=## )", text)
+    if name in ("Shared/Daily Feed.md", "Shared/Claude Updates.md"):
+        keep = entries[:2]
+    elif name == "Shared/Handoff.md":
+        keep = [e for i, e in enumerate(entries) if i < 5 or re.search(r"\bOPEN\b", e.splitlines()[0])]
+    elif name == "Shared/Story Bank.md":
+        keep = [e if e.startswith("## Keep private") else e.splitlines()[0] + "\n" for e in entries]
+    else:
+        return text
+    left = len(entries) - len(keep)
+    note = f"\n({left} older entries not shown: Tools/lookup <topic>)\n" if left else ""
+    if name == "Shared/Story Bank.md":
+        note = "\n(Headings only. Read a project's facts before using them: Tools/lookup get <heading>)\n"
+    return re.sub(r"\n{3,}", "\n\n", head + "".join(keep)) + note
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--part", type=int, default=1)
+    ap.add_argument("--have", default="")
+    ap.add_argument("--full", action="store_true")
+    ap.add_argument("--codex", action="store_true")
+    ap.add_argument("--start", action="store_true")
+    ap.add_argument("--snapshot", default="", help=argparse.SUPPRESS)
+    o = ap.parse_args()
+    if o.start and (o.have or o.full):
+        ap.error("--start is for fresh startup reads only")
+    old = prior(o.have)
+    mode = [o.full, o.codex, o.start]
+    have = old.get("notes", {}) if old.get("mode") == mode else {}
+    blocks, marks, named, same = [], {}, [], 0
+    for name in (START if o.start else note_files()):
+        # Raw transcripts under References are listed; the study notes link to them.
+        if name.split("/")[0] in BY_NAME or (name.startswith("References/") and name.endswith(".txt")):
+            named.append(name)
+            continue
+        if o.codex and name in ("AGENTS.md", "CLAUDE.md"):
+            continue
+        text = (ROOT / name).read_text(encoding="utf-8", errors="replace")
+        if o.start:
+            text = brief(name, text)
+        elif not o.full:
+            text = shorten(name, text)
+        pieces = sections(name, text)
+        labels = [p.split("\n",1)[0] for p in pieces]
+        ids = [digest(p) for p in pieces]
+        layout = digest(json.dumps(labels))
+        marks[name] = [layout, ids]
+        oldlayout, before = have.get(name, [None, []])
+        if ids == before:
+            same += 1
+            continue
+        # Skip unchanged sections only when their position is unambiguous.
+        # A deletion, reorder, or duplicate heading triggers a complete reread.
+        if before and layout == oldlayout and len(set(labels)) == len(labels):
+            changed = [p for p,a,b in zip(pieces,ids,before) if a != b]
+            if len(changed) < len(pieces) and all(p.startswith("##") for p in changed):
+                text = "(changed sections only)\n" + "".join(changed)
+        blocks.append(f"=== {name}\n" + text)
+    for name in sorted(have.keys() - marks.keys()):
+        blocks.append(f"=== Removed from review: {name}\n")
+    if o.start:
+        listing = subprocess.run([sys.executable, str(Path(__file__).with_name("lookup")), "index"],
+                                 capture_output=True, text=True, timeout=30).stdout
+        blocks.append("=== Index\n" + listing)
+        size = sum(map(len, blocks))
+        if size > START_BUDGET:
+            blocks.append(f"WARNING: startup is {size} characters, over the {START_BUDGET} limit. "
+                          "Close finished OPEN entries in Shared/Handoff.md or shorten the index.\n")
+    data = json.dumps(dict(mode=mode, notes=marks, named=named), sort_keys=True)
+    key = digest(data)
+    snapshot = digest(key + (o.have if have else ""))
+    if o.snapshot and snapshot != o.snapshot:
+        ap.error("Notes changed during paging. Restart at part 1 with the same options.")
+    parts = [""]
+    for b in blocks:
+        while b:
+            room = PART - len(parts[-1])
+            if len(b) <= room:
+                parts[-1] += b + "\n"
+                break
+            if parts[-1]:
+                parts.append("")
+                continue
+            cut = b.rfind("\n", 0, room) + 1 or room
+            parts[-1], b = b[:cut], "=== (continued)\n" + b[cut:]
+            parts.append("")
+    parts = [p for p in parts if p] or [""]
+    if not 1 <= o.part <= len(parts):
+        ap.error(f"There are {len(parts)} part(s).")
+    print(parts[o.part - 1])
+    print(f"--- Part {o.part} of {len(parts)}. {len(blocks)} file(s) to read, {same} unchanged.")
+    flags = (" --full" if o.full else "") + (" --codex" if o.codex else "") + (" --start" if o.start else "")
+    if o.part < len(parts):
+        again = f" --have {o.have}" if o.have else ""
+        print(f"NOT FINISHED. Next: Tools/context --part {o.part + 1}{flags}{again} --snapshot {snapshot}")
+    elif not o.start:
+        if named and named != old.get("named"):
+            print("Not printed, open if relevant: " + "; ".join(named))
+        if save(data, key):
+            print(f"Before the next draft in this chat: Tools/context{flags} --have {key}")
+        else:
+            print(f"No receipt saved. Next draft: Tools/context{flags}")
+
+
+if __name__ == "__main__":
+    main()
