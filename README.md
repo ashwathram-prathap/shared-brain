@@ -55,4 +55,4 @@ Tools/lookup index
 
 The Lean tests run if `~/.elan/bin/lean` exists. `consult` and `flag` need each assistant's own command line tool, signed in. `engine/` holds the background job code and `assistants.json`, the commands used to start each assistant. Read them before running them.
 
-No license has been chosen yet.
+[MIT](LICENSE).
