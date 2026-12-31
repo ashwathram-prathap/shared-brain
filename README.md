@@ -33,13 +33,17 @@ Measured in characters on the private folder, not tokens, time or answer quality
 | Gemini and Kiro | 4,391 | 2,475 |
 | Extra before drafting | 364,511 to 403,107 | 26,088 to 39,021 |
 
+One test in real tokens (one run each): a new Claude chat held about 98,000 tokens after its start-of-chat reading before, and 47,000 after. About 39,000 of that is fixed overhead both times.
+
+On 14 questions with answers known in advance, Claude scored 41 of 42 across three runs both before and after. Total tokens spent answering them showed no clear difference.
+
 Instruction files are only part of what an assistant loads. Tool definitions and long chats cost more, and this repository does not shrink them.
 
 ## What is proven, tested and not checked
 
 - **Proven in Lean, about a model of the code:** splitting notes into entries loses nothing; private entries never pass the public filter; a stopped task never gets two owners; automatic resumes are at least 24 hours apart. No `sorry`, only Lean's standard axioms.
 - **Tested against the real code:** the Python is compared with the Lean models and with values worked out by hand.
-- **Not checked:** whether word-matching finds every relevant note, whether answers got better, and anything on Linux or Windows.
+- **Not checked:** whether word-matching finds every relevant note, how Gemini and Kiro answers compare, and anything on Linux or Windows.
 
 ## Try it
 
