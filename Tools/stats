@@ -20,9 +20,13 @@ def show(r, prev):
     except (TypeError, ValueError):
         pass
     return s
-print("ACCOUNTS")
-for (p, m, w), (r, prev) in sorted(latest(rows("account.csv"), ["platform", "metric", "window"]).items()):
-    print(f"{p} {m} [{w}] = {show(r, prev)}, checked {r['date_checked']}")
+acc = sorted(latest(rows("account.csv"), ["platform", "metric", "window"]).items())
+dates = [r["date_checked"] for _, (r, _) in acc]
+usual = max(set(dates), key=dates.count) if dates else ""
+print(f"ACCOUNTS (checked {usual} unless marked)")
+for (p, m, w), (r, prev) in acc:
+    day = "" if r["date_checked"] == usual else f", checked {r['date_checked']}"
+    print(f"{p} {m} [{w}] = {show(r, prev)}{day}")
 print("\nPOSTS")
 st = latest(rows("post_stats.csv"), ["post_id", "metric"])
 for p in rows("posts.csv"):

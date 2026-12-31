@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Run all tests and check new additions and startup size."""
 import json, subprocess, sys
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 R = Path(__file__).resolve().parents[1]
 # Characters. Raise one only on purpose.
@@ -10,8 +11,10 @@ ASSISTANTS = R/"engine/assistants.json"
 bad = []
 def run(*args):
     return subprocess.run([sys.executable, *map(str, args)], capture_output=True, text=True, cwd=R, timeout=600)
-for test in sorted((R/"Tools").glob("test_*.py")):
-    r = run("-B", test)
+tests = sorted((R/"Tools").glob("test_*.py"))
+with ThreadPoolExecutor() as pool:  # each test works in its own temporary folder
+    results = list(pool.map(lambda t: run("-B", t), tests))
+for test, r in zip(tests, results):
     print(("PASS " if r.returncode == 0 else "FAIL ") + test.name)
     if r.returncode: bad.append(test.name + ":\n" + (r.stderr or r.stdout)[-1500:])
 for name, limit in LIMITS.items():
