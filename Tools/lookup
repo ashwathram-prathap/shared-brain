@@ -295,9 +295,11 @@ def is_public(e):
         return False
     listed = e.public or e.name in PUBLIC_FILES or bool(PUBLIC_SECTIONS.get(e.name, set()) & set(e.path))
     # The file name and page title are printed with every hit, so they are screened with the rest.
-    # Screened twice: as written, and with - _ . / read as spaces, so "Dana Kim" also hides dana-kim.md and Dana_Kim.
-    seen = "\n".join([e.name, *e.path, e.header, e.text])
-    return listed and not e.private and not NEVER_PUBLIC.search(checked(seen + "\n" + re.sub(r"[-_./]+", " ", seen)))
+    # The file name is screened twice: as written, and with - _ . / read as spaces, so "Dana Kim" also hides
+    # dana-kim.md. Text is screened only as written: a list may allow one spelling on purpose, such as a channel
+    # name with a dot in it, and reading the dot as a space would hide it.
+    seen = "\n".join([e.name, re.sub(r"[-_./]+", " ", e.name), *e.path, e.header, e.text])
+    return listed and not e.private and not NEVER_PUBLIC.search(checked(seen))
 
 
 def visible(all_entries, public):

@@ -310,6 +310,10 @@ class NamesInTitles(unittest.TestCase):
                 (root/name).write_text(text)
             return lk.run(["--public", *args], root)
 
+    def setUp(self):
+        keep, lk.NEVER_PUBLIC = lk.NEVER_PUBLIC, lk.re.compile(r"(?i)\balexis\b")   # this test's own list
+        self.addCleanup(setattr, lk, "NEVER_PUBLIC", keep)
+
     def test_name_in_title_or_file_name_is_never_printed(self):
         page = "---\npublic: true\n---\n# {}\n\n- zebra hook\n\n## Part\n- zebra pace\n"
         for files in ({"Shared/Alexis plan.md": page.format("Notes")},            # in the file name
@@ -329,8 +333,10 @@ class NamesInTitles(unittest.TestCase):
             for name in ("Shared/dana-kim.md", "Shared/dana_kim.md", "Dana/Kim.md", "Shared/Dana.Kim.md"):
                 for args in (["zebra"], ["map"], ["matches", "zebra"]):
                     self.assertNotIn("kim", self.public({name: page}, *args).lower(), (name, args))
-            for text in ("# Notes for Dana-Kim\n\n- zebra hook\n", "# Notes\n\n- zebra hook with dana_kim\n"):
-                self.assertNotIn("kim", self.public({"Shared/Plan.md": "---\npublic: true\n---\n" + text}, "zebra").lower(), text)
+            # Text is screened as written, so a list that allows "dana.builds" on purpose keeps it visible.
+            lk.NEVER_PUBLIC = lk.re.compile(r"(?i)\bdana\b(?!\.builds)")
+            out = self.public({"Shared/Plan.md": "---\npublic: true\n---\n# Notes\n\n- zebra hook, see dana.builds\n"}, "zebra")
+            self.assertIn("dana.builds", out)
         finally:
             lk.NEVER_PUBLIC = keep
 
