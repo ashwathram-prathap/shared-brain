@@ -47,6 +47,7 @@ class Startup(unittest.TestCase):
                 self.assertIn("## A · OPEN", out)
                 self.assertEqual("2026-12-30 · inside A" in out, n < 5)  # full only while among the newest five
 
+    @unittest.skipUnless((Path.home() / ".elan/bin/lean").exists(), "Lean is not installed")
     def test_trimming_matches_the_lean_proof(self):
         """proofs/Startup.lean proves nothing vanishes. Every log of 0 to 9 entries, each OPEN or not, both trims."""
         cases, real = [], []
