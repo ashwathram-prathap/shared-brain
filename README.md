@@ -13,7 +13,7 @@ This repository is a cleaned copy of a private working folder. The code is the r
 | `Tools/lookup` | Searches the notes and returns only the matching entries. Corrections come first. |
 | `Tools/context` | The short read at the start of a chat: open handoff items, headings and an index. |
 | `Tools/consult` | One short question from one assistant to another. |
-| `Tools/flag` | One assistant tells another about something. A Mac job has it checked, with no way to change anything. |
+| `Tools/flag` | One assistant tells another about something. A Mac job has it checked without letting the checker change files. With `--watch`, Codex also plays a Reel the owner linked, in their signed-in Chrome; there, only its instructions stop it from acting. |
 | `Tools/relay` | Resumes a Codex task that stopped at a usage limit, within spending limits. |
 | `Tools/check` | Runs every test and fails if startup grows past its limit. |
 | `Tools/stats`, `Tools/clips`, `Tools/transcribe` | Own analytics from CSV files, safe working copies of video clips, local transcripts. |

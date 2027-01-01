@@ -10,7 +10,7 @@ All dates are when it happened, from the working notes. This repository was publ
 - Four assistants reachable from one command. Signing in was not enough to prove a route worked: Kiro also needed a writable temporary home inside Codex's sandbox.
 - `lookup`: search the notes instead of loading them.
 - `flag` and `relay`: assistants tell each other things, and stopped work resumes after a usage limit.
-- **Flaw found by the math check:** two assistants could claim the same stopped task. Ordinary tests had not caught it. Writing down every possible ordering did. The claim now happens under a file lock, and `RelayClaim.lean` proves a stop never has two owners.
+- **Flaw found while setting up the math check:** two assistants could claim the same stopped task. Ordinary tests had not caught it. Claude noticed it while setting the check up, before any proof ran. The claim now happens under a file lock, and `RelayClaim.lean` proves, for a model of the claiming step, that a stop never has two owners.
 - A small analytics store: CSV files and one script, no paid tools.
 
 ## December 31
