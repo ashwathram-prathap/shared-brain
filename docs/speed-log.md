@@ -21,3 +21,5 @@ A change to make the resume job skip files faster was tried, measured at no gain
 ## Where the cost still is
 - Long chats: every step sends the whole history again. Start a new chat for a new topic.
 - Tool and connector definitions loaded before the first message. These are account settings, not files.
+
+Batch 6 (2027-01-01): lookup and context skip hidden cache folders, word endings are cached, repeated file names are written once, older open handoff entries show their heading at startup, and `get file:line` on a section heading opens the section. Lookup 5.3 to 7.5 s down to 0.34 s on a busy Mac; same right answers (106 of 140 and 88 of 136, before and after); startup 14,801 to 7,994 characters. Ranking changes and leaving licence files out were tried and not kept.

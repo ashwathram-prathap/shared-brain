@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Print the Creator folder's current notes in as few reads as possible. Drafting uses Tools/lookup instead.
+"""Print the current notes in few reads. Drafting uses Tools/lookup instead.
 
   context                 Everything, part 1. The last line gives the next command.
   context --part 2        The next part.
@@ -77,13 +77,16 @@ def sections(name, body):
 
 def note_files():
     found = []
-    for p in ROOT.rglob("*"):
-        rel = p.relative_to(ROOT)
-        if (p.suffix.lower() in TYPES and p.is_file() and not p.is_symlink()
-                and not any(x.startswith(".") for x in rel.parts)
-                and not p.stem.endswith(("-LICENSE", "-MIT"))
-                and rel.parts[:2] != ("Projects", "_Template")):
-            found.append(rel.as_posix())
+    for folder, dirs, files in os.walk(ROOT):
+        parts = Path(folder).relative_to(ROOT).parts
+        # Hidden folders hold caches and environments (tens of thousands of files): never walk into them.
+        dirs[:] = [d for d in dirs if not d.startswith(".") and parts + (d,) != ("Projects", "_Template")]
+        for f in files:
+            if f.startswith(".") or os.path.splitext(f)[1].lower() not in TYPES:
+                continue
+            p = Path(folder, f)
+            if p.is_file() and not p.is_symlink() and not p.stem.endswith(("-LICENSE", "-MIT")):
+                found.append(Path(*parts, f).as_posix())
     return sorted(found, key=lambda f: (FIRST.index(f) if f in FIRST else len(FIRST), f))
 
 
@@ -92,7 +95,7 @@ def shorten(name, text):
         text = re.split(r"(?m)^## Template\s*$", text)[0]
         text = re.sub(r"(?m)^- [^:\n]+:[ \t]*\n(?![ \t]+\S)", "", text)
     if name in LOGS:
-        head, *entries = re.split(r"(?m)^(?=## )", text)
+        head, *entries = split_entries(text)
         keep, old = [], []
         for i, e in enumerate(entries):
             title = e.splitlines()[0]
@@ -100,24 +103,38 @@ def shorten(name, text):
         text = head + "".join(keep)
         if old:
             text += "\nOlder entries, headings only (--full shows them):\n"
-            text += "".join("- " + e.splitlines()[0][3:] + "\n" for e in old)
+            text += "".join("- " + e.splitlines()[0].removeprefix("## ")[:120] + "\n" for e in old)
     return re.sub(r"\n{3,}", "\n\n", text).strip() + "\n"
+
+
+def split_entries(text):
+    """Preamble, then entries. A dated line above the first "## " is an entry too."""
+    head, *entries = re.split(r"(?m)^(?=## )", text)
+    head, *lines = re.split(r"(?m)^(?=\d{4}-\d\d-\d\d · )", head)
+    return [head, *lines, *entries]
 
 
 def brief(name, text):
     """The short startup view. Everything left out stays in the file and in Tools/lookup."""
-    head, *entries = re.split(r"(?m)^(?=## )", text)
+    head, *entries = split_entries(text)
     if name in ("Shared/Daily Feed.md", "Shared/Claude Updates.md"):
         keep = entries[:2]
         head = head.split("\n", 1)[0] + "\n\n"  # the rest of the preamble is for whoever edits the file
     elif name == "Shared/Handoff.md":
-        keep = [e for i, e in enumerate(entries) if i < 5 or re.search(r"\bOPEN\b", e.splitlines()[0])]
+        # The newest five in full. Older open ones show their heading, so nothing open is forgotten.
+        at = [1]  # line each entry starts on, so a heading can be opened by number
+        for e in [head, *entries]:
+            at.append(at[-1] + e.count("\n"))
+        keep = [e if i < 5 else f"{e.splitlines()[0]} (:{at[i + 1]})\n" for i, e in enumerate(entries)
+                if i < 5 or re.search(r"\bOPEN\b", e.splitlines()[0])]
     elif name == "Shared/Story Bank.md":
         keep = [e if e.startswith("## Keep private") else e.splitlines()[0] + "\n" for e in entries]
     else:
         return text
     left = len(entries) - len(keep)
     note = f"\n({left} older entries not shown: Tools/lookup <topic>)\n" if left else ""
+    if name == "Shared/Handoff.md" and len(keep) > 5:
+        note += f"(Open entries above are headings only. Before touching that work: Tools/lookup get {name}:<number>)\n"
     if name == "Shared/Story Bank.md":
         note = "\n(Headings only. Read a project's facts before using them: Tools/lookup get <heading>)\n"
     return re.sub(r"\n{3,}", "\n\n", head + "".join(keep)) + note

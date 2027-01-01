@@ -195,5 +195,39 @@ class TaskGuide(unittest.TestCase):
             got = lk.run(["--public","matches","triangle"], root)
             self.assertEqual(set(got.splitlines()), {f"Shared/Meme Watch.md:{i}" for i in range(5,17)})
 
+    def test_walk_that_skips_hidden_folders_misses_nothing(self):
+        """The plain way (list everything, then filter) is the reference, on random folder trees."""
+        rng = random.Random(7)
+        dirs = ["a", ".venv", "Shared", "Projects", "_Template", "licences", "b.c"]
+        names = ["n.md", ".h.md", "x.TXT", "y.csv", "z.py", "F-LICENSE.txt", "g-MIT.md", "plain"]
+        for _ in range(40):
+            with tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                for _ in range(rng.randrange(1, 40)):
+                    p = root.joinpath(*rng.choices(dirs, k=rng.randrange(4)), rng.choice(names))
+                    p.parent.mkdir(parents=True, exist_ok=True)
+                    p.write_text("x")
+                want = []
+                for p in root.rglob("*"):
+                    rel = p.relative_to(root)
+                    if (p.is_file() and p.suffix.lower() in (".md", ".txt", ".csv")
+                            and not any(x.startswith(".") for x in rel.parts)
+                            and rel.parts[:2] != ("Projects", "_Template")
+                            and not p.stem.endswith(("-LICENSE", "-MIT")) and not lk.raw_source(rel)):
+                        want.append(rel.as_posix())
+                self.assertEqual(sorted(lk.note_files(root)), sorted(want))
+
+    def test_short_location_list_can_be_read_back(self):
+        """Every file:line comes back exactly once, each file named once, best file first."""
+        rng = random.Random(3)
+        for _ in range(3000):
+            found = [lk.Entry(rng.choice(["a.md", "Shared/Story Bank.md", "d/e f.csv"]), n, "x", (), "")
+                     for n in rng.sample(range(1, 999), rng.randrange(1, 9))]
+            groups = [g.rsplit(":", 1) for g in lk.where_list(found).split("; ")]
+            self.assertEqual([n for n, _ in groups], list(dict.fromkeys(e.name for e in found)))
+            back = [(n, int(x)) for n, at in groups for x in at.split(",")]
+            self.assertEqual(sorted(back), sorted((e.name, e.line) for e in found))
+            self.assertLessEqual(len(lk.where_list(found)), len("; ".join(e.where for e in found)))
+
 if __name__ == "__main__":
     unittest.main()

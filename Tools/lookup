@@ -6,7 +6,7 @@
   lookup dead air            Best matching entries, each with its file and line.
   lookup corrections         Everything the owner has corrected. Run before drafting.
   lookup get A25             A whole section by its ID or heading words.
-  lookup get Shared/Tastebook.md:42     The whole entry at that line.
+  lookup get Shared/Tastebook.md:42     The entry at that line; a ## heading gives its whole section.
   lookup map                 Which files exist and what their sections are.
   lookup index               Rule files, skills and tools, one line each.
   lookup --public TOPIC      Only public reference material (required for Gemini and Kiro).
@@ -24,6 +24,7 @@ import os
 import re
 import sys
 from collections import Counter
+from functools import lru_cache
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -111,13 +112,17 @@ def raw_source(rel):
 
 def note_files(root):
     found = []
-    for p in root.rglob("*"):
-        rel = p.relative_to(root)
-        if (p.suffix.lower() in TYPES and not p.stem.endswith(("-LICENSE", "-MIT")) and p.is_file() and not p.is_symlink()
-                and not any(x.startswith(".") for x in rel.parts)
-                and rel.parts[:2] != ("Projects", "_Template")
-                and not raw_source(rel)):
-            found.append(rel.as_posix())
+    for folder, dirs, files in os.walk(root):
+        parts = Path(folder).relative_to(root).parts
+        # Hidden folders hold caches and environments (tens of thousands of files): never walk into them.
+        dirs[:] = [d for d in dirs if not d.startswith(".") and parts + (d,) != ("Projects", "_Template")]
+        for f in files:
+            if f.startswith(".") or os.path.splitext(f)[1].lower() not in TYPES:
+                continue
+            p, rel = Path(folder, f), Path(*parts, f)
+            if (not p.stem.endswith(("-LICENSE", "-MIT")) and p.is_file() and not p.is_symlink()
+                    and not raw_source(rel)):
+                found.append(rel.as_posix())
     return sorted(found)
 
 
@@ -224,17 +229,17 @@ def visible(all_entries, public):
     return [e for e in all_entries if not e.private and not EMAIL_OR_PHONE.search(e.text)]
 
 
+@lru_cache(maxsize=None)
+def stem(w):
+    for end in ("ing", "ed", "es", "s"):
+        if w.endswith(end) and len(w) - len(end) >= 3 and not w.endswith("ss"):
+            w = w[:-len(end)]
+            break
+    return w[:-1] if len(w) > 3 and w.endswith("e") else w
+
+
 def words(s):
-    out = []
-    for w in re.findall(r"[a-z0-9]+", s.lower()):
-        if w in STOP:
-            continue
-        for end in ("ing", "ed", "es", "s"):
-            if w.endswith(end) and len(w) - len(end) >= 3 and not w.endswith("ss"):
-                w = w[:-len(end)]
-                break
-        out.append(w[:-1] if len(w) > 3 and w.endswith("e") else w)
-    return out
+    return [stem(w) for w in re.findall(r"[a-z0-9]+", s.lower()) if w not in STOP]
 
 
 def bm25(query, docs, k1=1.5, b=0.75):
@@ -290,6 +295,14 @@ def block(e, limit, seen=()):
     return head + "\n" + body + "\n"
 
 
+def where_list(found):
+    """file:12,40; other:3  (best file first, each name written once; get takes any file:line)."""
+    lines = {}
+    for e in found:
+        lines.setdefault(e.name, []).append(str(e.line))
+    return "; ".join(f"{name}:{','.join(at)}" for name, at in lines.items())
+
+
 def show_search(pool, text, count, budget):
     hits = search(pool, text)
     if not hits:
@@ -317,9 +330,9 @@ def show_search(pool, text, count, budget):
         out += piece + "\n"
         shown.append(e)
         seen.add((e.name, e.header))
-    more = [e.where for _, e in hits if e not in shown]
+    more = [e for _, e in hits if e not in shown][:8]
     if more:
-        out += "Also mentioned in: " + "; ".join(more[:8]) + "\n"
+        out += "Also mentioned in: " + where_list(more) + "\n"
     return out
 
 
@@ -328,6 +341,9 @@ def show_get(pool, what, budget):
     if at:
         for e in pool:
             if e.name == at[1] and e.line <= int(at[2]) <= e.end:
+                h = HEADING.match(e.text)
+                if h and len(h[1]) > 1:  # a section heading opens its whole section
+                    return show_sections(pool, [e], budget)
                 return block(e, budget)
         return "Nothing at that line.\n"
     want = re.compile(r"(?i)(?<![\w])" + re.escape(what) + r"(?![\w])")
@@ -335,6 +351,10 @@ def show_get(pool, what, budget):
     if not heads:
         rows = [e for e in pool if want.search(e.text.split("\n")[0])]
         return "".join(block(e, budget) for e in rows[:5]) or "Not found. Try: lookup " + what + "\n"
+    return show_sections(pool, heads, budget)
+
+
+def show_sections(pool, heads, budget):
     out = ""
     for h in heads:
         depth = len(h.path)

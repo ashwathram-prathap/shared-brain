@@ -37,6 +37,8 @@ One test in real tokens (one run each): a new Claude chat held about 98,000 toke
 
 On 14 questions with answers known in advance, Claude scored 41 of 42 across three runs both before and after. Total tokens spent answering them showed no clear difference.
 
+Later, on 2027-01-01: a lookup went from 5.3 to 7.5 seconds down to 0.34 (it had been walking hidden cache folders), with the same right answers on the test questions, and the startup notes went from 14,801 to 7,994 characters. Ranking changes were tried and not kept: they were within noise.
+
 Instruction files are only part of what an assistant loads. Tool definitions and long chats cost more, and this repository does not shrink them.
 
 ## What is proven, tested and not checked
