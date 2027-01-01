@@ -1,3 +1,5 @@
 #!/bin/sh
 # Flag something for another assistant: add, list, show, take, done.
-exec /usr/bin/python3 "$(dirname "$0")/../engine/flag.py" "$@"
+# Uses the copy kept outside this folder when there is one (see the README), else engine/.
+d="$HOME/.local/share/creator-relay"; [ -f "$d/flag.py" ] || d="$(dirname "$0")/../engine"
+exec /usr/bin/python3 "$d/flag.py" "$@"

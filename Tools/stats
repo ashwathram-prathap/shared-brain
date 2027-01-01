@@ -1,11 +1,19 @@
 #!/usr/bin/env python3
 """Print the latest numbers from Analytics/. No arguments."""
 import csv
+from decimal import Decimal, Inexact, getcontext
+getcontext().prec = 1000             # far more digits than any count has
+getcontext().traps[Inexact] = True   # a change that cannot be shown exactly is not shown at all
 from pathlib import Path
 A = Path(__file__).resolve().parents[1] / "Analytics"
 def rows(n):
-    with open(A / n, newline="") as f:
-        return list(csv.DictReader(f))
+    with open(A / n, newline="", encoding="utf-8-sig") as f:   # utf-8-sig: Excel's "CSV UTF-8" starts with a mark
+        reader, data = csv.DictReader(f), []
+        for r in reader:
+            if None in r or None in r.values():   # line_num is the line in the file, blank lines and all
+                raise SystemExit(f"stats: Analytics/{n} line {reader.line_num} has {'too many' if None in r else 'too few'} columns")
+            data.append(r)
+    return data
 def latest(data, keys):
     out = {}
     for r in sorted(data, key=lambda r: r["date_checked"]):
@@ -16,13 +24,16 @@ def latest(data, keys):
 def show(r, prev):
     s = r["value"]
     try:
-        s += f" ({float(r['value']) - float(prev['value']):+g} since {prev['date_checked']})"
-    except (TypeError, ValueError):
+        d = Decimal(r["value"].strip()) - Decimal(prev["value"].strip())   # exact: no rounding, no 2.23457e+06
+        if d.is_finite():
+            d = d.quantize(1) if d == d.to_integral_value() else d.normalize()
+            s += f" ({d:+f} since {prev['date_checked']})"
+    except (TypeError, ArithmeticError):
         pass
     return s
 acc = sorted(latest(rows("account.csv"), ["platform", "metric", "window"]).items())
 dates = [r["date_checked"] for _, (r, _) in acc]
-usual = max(set(dates), key=dates.count) if dates else ""
+usual = max(sorted(set(dates)), key=lambda d: (dates.count(d), d)) if dates else ""   # a tie goes to the newest
 print(f"ACCOUNTS (checked {usual} unless marked)")
 for (p, m, w), (r, prev) in acc:
     day = "" if r["date_checked"] == usual else f", checked {r['date_checked']}"

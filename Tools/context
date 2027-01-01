@@ -31,6 +31,7 @@ FIRST = ["AGENTS.md", "CLAUDE.md", "Shared/Tastebook.md", "Shared/Story Bank.md"
 BY_NAME = ("Transcripts", "Archive", "Exports", "Analytics")  # listed, not printed
 LOGS = {"Shared/Handoff.md": 6, "Shared/Claude Updates.md": 5}  # newest entries kept in full
 PART = 30000  # characters, below the point where tools cut long output
+TRAILER = 500  # characters kept free on every page for the "Part N of M" and "Next:" lines
 START_BUDGET = 16000  # characters; Tools/check fails above this
 START = ["Shared/Handoff.md", "Shared/Daily Feed.md", "Shared/Story Bank.md",
          "Shared/Claude Updates.md"]
@@ -140,6 +141,31 @@ def brief(name, text):
     return re.sub(r"\n{3,}", "\n\n", head + "".join(keep)) + note
 
 
+def paginate(blocks, body=None):
+    """Pages of at most `body` characters each, which leaves TRAILER characters of PART for the lines
+    printed under a page. Joining the pages, minus the "=== (continued)" lines, gives the blocks back.
+    A block is cut at a line end where it can be; a single line longer than a page is cut mid-line."""
+    body = body or PART - TRAILER
+    more = "=== (continued)\n"
+    parts = [""]
+    for b in blocks:
+        while b:
+            room = body - len(parts[-1])
+            if len(b) + 1 <= room:
+                parts[-1] += b + "\n"
+                break
+            if parts[-1]:
+                parts.append("")
+                continue
+            low = len(more) if b.startswith(more) else 0
+            cut = b.rfind("\n", low, room) + 1
+            if cut <= max(low, 200):   # no useful line end: cut the long line itself, so the loop always advances
+                cut = room
+            parts[-1], b = b[:cut], more + b[cut:]
+            parts.append("")
+    return [p for p in parts if p] or [""]
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--part", type=int, default=1)
@@ -151,6 +177,8 @@ def main():
     o = ap.parse_args()
     if o.start and (o.have or o.full):
         ap.error("--start is for fresh startup reads only")
+    if len(o.have) > 64:
+        ap.error("--have takes the key printed by the last run")
     old = prior(o.have)
     mode = [o.full, o.codex, o.start]
     have = old.get("notes", {}) if old.get("mode") == mode else {}
@@ -162,7 +190,13 @@ def main():
             continue
         if o.codex and name in ("AGENTS.md", "CLAUDE.md"):
             continue
-        text = (ROOT / name).read_text(encoding="utf-8", errors="replace")
+        try:
+            text = (ROOT / name).read_text(encoding="utf-8", errors="replace")
+        except FileNotFoundError:
+            if not o.start:
+                raise
+            blocks.append(f"=== {name}\n(this file does not exist)\n")   # a startup file someone does not use
+            continue
         if o.start:
             text = brief(name, text)
         elif not o.full:
@@ -198,31 +232,19 @@ def main():
     snapshot = digest(key + (o.have if have else ""))
     if o.snapshot and snapshot != o.snapshot:
         ap.error("Notes changed during paging. Restart at part 1 with the same options.")
-    parts = [""]
-    for b in blocks:
-        while b:
-            room = PART - len(parts[-1])
-            if len(b) <= room:
-                parts[-1] += b + "\n"
-                break
-            if parts[-1]:
-                parts.append("")
-                continue
-            cut = b.rfind("\n", 0, room) + 1 or room
-            parts[-1], b = b[:cut], "=== (continued)\n" + b[cut:]
-            parts.append("")
-    parts = [p for p in parts if p] or [""]
+    files = len(blocks)
+    if named and named != old.get("named") and not o.start:
+        blocks.append("=== Not printed, open if relevant\n" + "\n".join(named) + "\n")   # paged like the rest: the list has no size limit
+    parts = paginate(blocks)
     if not 1 <= o.part <= len(parts):
         ap.error(f"There are {len(parts)} part(s).")
     print(parts[o.part - 1])
-    print(f"--- Part {o.part} of {len(parts)}. {len(blocks)} file(s) to read, {same} unchanged.")
+    print(f"--- Part {o.part} of {len(parts)}. {files} file(s) to read, {same} unchanged.")
     flags = (" --full" if o.full else "") + (" --codex" if o.codex else "") + (" --start" if o.start else "")
     if o.part < len(parts):
         again = f" --have {o.have}" if o.have else ""
         print(f"NOT FINISHED. Next: Tools/context --part {o.part + 1}{flags}{again} --snapshot {snapshot}")
     elif not o.start:
-        if named and named != old.get("named"):
-            print("Not printed, open if relevant: " + "; ".join(named))
         if save(data, key):
             print(f"Before the next draft in this chat: Tools/context{flags} --have {key}")
         else:

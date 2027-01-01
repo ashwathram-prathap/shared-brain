@@ -1,7 +1,8 @@
 /-! Model of `claim` in ~/.local/share/creator-relay/relay.py.
 Any number of callers, any interleaving, callers may crash at any point.
 Assumed, not proven: `flock` gives one lock holder at a time, the append is all or nothing,
-and nothing else writes the claims file. -/
+and nothing else removes lines from the claims file. A last line left without its newline is
+closed by the next claim. Keys are written by `enc`, which keeps different keys different. -/
 
 abbrev Key := String
 abbrev Ledger := List (Key × Nat)          -- (stop, owner)
