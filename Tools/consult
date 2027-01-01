@@ -3,7 +3,8 @@
 import json, os, re, shutil, subprocess, sys, tempfile
 from pathlib import Path
 
-# One entry per assistant, shared with Tools/flag. Public-only ones never get private notes or prompts.
+# One entry per assistant, shared with Tools/flag: the copy in ~/.local/share/creator-relay if there is one
+# (see the README), else engine/. Public-only ones never get private notes or prompts.
 ASSISTANTS = json.loads(next(p for p in (Path.home()/".local/share/creator-relay/assistants.json",
                    Path(__file__).resolve().parents[1]/"engine/assistants.json") if p.exists()).read_text())
 providers = {n: a["status"] for n, a in ASSISTANTS.items()}
@@ -16,7 +17,7 @@ if os.getenv("CREATOR_CONSULT"):
     sys.exit("Nested consultations are disabled.")
 def command(name):
     binary,*args=providers[name]
-    exe=shutil.which(binary,path="/opt/homebrew/bin:"+str(Path.home()/".local/bin")+":"+os.defpath)
+    exe=shutil.which(binary,path=os.getenv("CONSULT_PATH") or "/opt/homebrew/bin:"+str(Path.home()/".local/bin")+":"+os.defpath)
     return [exe,*args]
 def signed_in(name):
     cmd=command(name)
@@ -43,7 +44,7 @@ if dest=="status":
     sys.exit()
 exe=command(dest)[0]
 if not exe or (public_only(dest) and not signed_in(dest)):
-    sys.exit(dest+" unavailable. Run Tools/Connect.command on the Mac.")
+    sys.exit(dest+" unavailable. Install its command line tool and sign in; Tools/consult status shows which are ready.")
 question = sys.stdin.read(4001).strip()
 if not question or len(question)>4000:
     sys.exit("Provide a question and relevant context in 1–4000 characters.")
@@ -86,8 +87,9 @@ with tempfile.TemporaryDirectory(prefix="creator-consult-") as folder:
     except (OSError,subprocess.TimeoutExpired) as e:
         sys.exit(f"{dest} consultation unavailable ({type(e).__name__}). Use Shared/Handoff.md.")
     if result.returncode:
-        if re.search(r"(?i)usage.?limit|rate.?limit|quota|out of credits|monthly.{0,20}limit|RESOURCE_EXHAUSTED|\b429\b",
-                     result.stderr+result.stdout):
+        # Links are left out and quota must be a whole word: "see https://docs/quota-faq" is not a limit.
+        if re.search(r"(?i)usage.?limit|rate.?limit|\bquota\b|out of credits|monthly.{0,20}limit|RESOURCE_EXHAUSTED|\b429\b",
+                     re.sub(r"https?://\S+", " ", result.stderr+result.stdout)):
             out_of_limit("usage limit reached", question)
         sys.exit(dest+" request failed. Check login and available models.")
     answer=(reply.read_text() if reply.exists() else result.stdout).strip()

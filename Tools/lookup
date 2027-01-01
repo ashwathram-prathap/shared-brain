@@ -23,6 +23,8 @@ import math
 import os
 import re
 import sys
+import unicodedata
+import warnings
 from collections import Counter
 from functools import lru_cache
 from pathlib import Path
@@ -34,18 +36,78 @@ TYPES = {".md", ".csv", ".txt"}
 # The platform guides stay out: they record which accounts are signed in.
 PUBLIC_FILES = {"Shared/Meme Watch.md", "Shared/Meme Rights.md", "Shared/Reaction Book.md"}
 PUBLIC_SECTIONS = {"Shared/Tastebook.md": {"Reference breakdowns", "Creator advice to test"}}
-# Never shown to public-only assistants. Names live in .private-terms (one pattern per line), outside the code.
+# Never shown to public-only assistants. Names live in .private-terms (one name per line), outside the code.
 PRIVATE_PATTERNS = [r"signed.in", r"[\w.+-]+@[\w-]+\.\w+", r"\b\d{3}[-. ]\d{3}[-. ]\d{4}\b", "recruit",
                     "interview", "applicat", "password", "offer letter"]
 
 
+def plain(text, split=False):
+    """Text as the private-terms check reads it, so that one name has one spelling: compatibility forms
+    and accents unified (NFKC), invisible format characters dropped, case folded. With split, a capital
+    after a small letter starts a new word, so that DanaK reads as "dana k"."""
+    if text.isascii():                                        # the usual case, and much the fastest
+        return (re.sub(r"(?<=[a-z])(?=[A-Z])", " ", text) if split else text).lower()
+    out, last = [], ""
+    for c in unicodedata.normalize("NFKC", text):
+        if unicodedata.category(c) == "Cf":
+            continue
+        if split and c.isupper() and last.islower():
+            out.append(" ")
+        out.append(c)
+        last = c
+    return unicodedata.normalize("NFKC", "".join(out).casefold())
+
+
+def checked(text):
+    """Both readings of a text, for NEVER_PUBLIC to search."""
+    return plain(text) + "\0" + plain(text, True)
+
+
+LETTER = r"[^\W\d_]"
+
+
+def name_patterns(line):
+    """One line of .private-terms as patterns over checked() text: first the literal ones, then the line as
+    a pattern of its own if it is one. The line is literal text. Its spaces match any run of spaces or line
+    breaks. It matches where it is not part of a longer run of letters, so "dana" hides dana_k, Dana2 and
+    DanaK but not "danab"."""
+    line = line.strip()
+    name = re.sub(r"^(\\b)+|(\\b)+$", "", line)               # \bname\b, the older way to write a name
+    found = []
+    for words in (plain(name).split(), plain(name, True).split()):
+        if words:
+            body = r"\s+".join(map(re.escape, words))
+            body = ("(?<!%s)" % LETTER if words[0][0].isalpha() else "") + body + ("(?!%s)" % LETTER if words[-1][-1].isalpha() else "")
+            if body not in found:
+                found.append(body)
+    if found and re.search(r"[\\()\[\]{}|*+?^$.]", line):
+        # Lists written before names were literal hold patterns. A line that is a valid pattern is still
+        # honoured as one too, so nothing hidden before becomes visible. A bad one is only literal text.
+        try:
+            with warnings.catch_warnings():
+                warnings.simplefilter("ignore")               # Python's remarks on odd patterns are not for the reader
+                if not re.search("(?i)(?:%s)" % line, ""):    # one that matches nothing at all would hide everything
+                    found.append("(?:%s)" % line)
+        except (re.error, RecursionError, OverflowError):
+            pass
+    return found
+
+
 def never_public(root=ROOT):
-    """None when the names list is missing or empty: then nothing is public."""
+    """None when the names list is missing or empty: then nothing is public. Search checked(text) with it."""
     try:
-        names = [x for x in (root / ".private-terms").read_text().splitlines() if x.strip()]
+        lines = (root / ".private-terms").read_text(encoding="utf-8-sig", errors="replace").splitlines()
     except OSError:
         return None
-    return re.compile("(?i)" + "|".join(names + PRIVATE_PATTERNS)) if names else None
+    names = [n for n in map(name_patterns, lines) if n]
+    if not names:
+        return None
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        try:
+            return re.compile("(?i)" + "|".join([p for n in names for p in n] + PRIVATE_PATTERNS))
+        except (re.error, RecursionError, OverflowError):     # old patterns that clash with each other: literal text only
+            return re.compile("(?i)" + "|".join([p for n in names for p in n if not p.startswith("(?:")] + PRIVATE_PATTERNS))
 
 
 NEVER_PUBLIC = never_public()
@@ -61,7 +123,8 @@ SAME = [("emoji", "sticker"), ("caption", "text", "subtitle"), ("hook", "opening
 WEIGHT = [("Shared/Tastebook.md", 1.25), ("Shared/Story Bank.md", 1.25), ("Shared/Playbook.md", 1.25),
           ("Shared/Editing Plan.md", 1.25), ("Shared/Channel Brief.md", 1.25), ("Shared/Claude Updates.md", 0.8),
           ("Shared/LinkedIn/Drafts.md", 0.8), ("Shared/X/Drafts.md", 0.8), ("References/", 0.7)]
-HEADING = re.compile(r"(#{1,6}) +(.*)")
+HEADING = re.compile(r" {0,3}(#{1,6}) +(.*)")
+FENCE = re.compile(r"\s*(`{3,}|~{3,})(.*)$")
 ITEM = re.compile(r"([-*+]|\d+\.) ")
 
 
@@ -91,11 +154,24 @@ def split(name, body):
         except csv.Error:
             cuts = list(range(len(lines)))
     else:
+        # A code block opens on three or more backticks or tildes (backticks: with no backtick after them, so
+        # "```py x``` is the command" is ordinary text) and closes only on the same mark, at least as long.
+        # One that is never closed runs to the end of the file.
+        marks, opened = set(), None                     # opened: (character, length) of the block we are in
+        for i, line in enumerate(lines):
+            m = FENCE.match(line.rstrip("\r\n"))
+            if m and opened is None and not (m[1][0] == "`" and "`" in m[2]):
+                marks.add(i); opened = (m[1][0], len(m[1]))
+            elif m and opened and m[1][0] == opened[0] and len(m[1]) >= opened[1] and not m[2].strip():
+                marks.add(i); opened = None               # only the same mark, at least as long, closes a block
         for i, line in enumerate(lines):
             table = i > 0 and lines[i - 1].startswith("|")
-            if starts_entry(line.rstrip("\r\n"), blank, fence, table):
+            h = HEADING.match(line.strip())
+            # Fail closed: a "Keep private" heading always starts its own section, even inside a code block.
+            private = bool(h and h.group(2).lower().startswith("keep private"))
+            if starts_entry(line.strip() if private else line.rstrip("\r\n"), blank, fence and not private, table):
                 cuts.append(i)
-            if line.lstrip().startswith("```"):
+            if i in marks:
                 fence = not fence
             blank = not line.strip()
     if lines and (not cuts or cuts[0] != 0):
@@ -218,8 +294,10 @@ def is_public(e):
     if NEVER_PUBLIC is None:
         return False
     listed = e.public or e.name in PUBLIC_FILES or bool(PUBLIC_SECTIONS.get(e.name, set()) & set(e.path))
-    # The page title names the channel, so only the headings under it are screened.
-    return listed and not e.private and not NEVER_PUBLIC.search("\n".join([*e.path[1:], e.header, e.text]))
+    # The file name and page title are printed with every hit, so they are screened with the rest.
+    # Screened twice: as written, and with - _ . / read as spaces, so "Dana Kim" also hides dana-kim.md and Dana_Kim.
+    seen = "\n".join([e.name, *e.path, e.header, e.text])
+    return listed and not e.private and not NEVER_PUBLIC.search(checked(seen + "\n" + re.sub(r"[-_./]+", " ", seen)))
 
 
 def visible(all_entries, public):

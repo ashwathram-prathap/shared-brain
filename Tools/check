@@ -7,7 +7,9 @@ R = Path(__file__).resolve().parents[1]
 # Characters. Raise one only on purpose.
 LIMITS = {"AGENTS.md": 5200, "CLAUDE.md": 600, "GEMINI.md": 700}
 INDEX_LIMIT, START_LIMIT = 2000, 16000
-ASSISTANTS = R/"engine/assistants.json"
+# Both places an assistants.json can be: the repository's, and the copy the tools prefer when it exists.
+ASSISTANTS = [R/"engine/assistants.json", Path.home()/".local/share/creator-relay/assistants.json"]
+sys.dont_write_bytecode = True; sys.path.insert(0, str(R/"Tools")); import lean_path
 bad = []
 def run(*args):
     return subprocess.run([sys.executable, *map(str, args)], capture_output=True, text=True, cwd=R, timeout=600)
@@ -18,21 +20,31 @@ for test, r in zip(tests, results):
     print(("PASS " if r.returncode == 0 else "FAIL ") + test.name)
     if r.returncode: bad.append(test.name + ":\n" + (r.stderr or r.stdout)[-1500:])
 for name, limit in LIMITS.items():
-    size = len((R/name).read_text()) if (R/name).exists() else 0
+    if not (R/name).exists(): bad.append(f"{name} is missing"); continue
+    size = len((R/name).read_text())
     if size > limit: bad.append(f"{name} is {size} characters, limit {limit}. Move detail into Rules/.")
-listing = run("-B", R/"Tools/lookup", "index").stdout
+def output(what, *args):
+    """stdout of a tool. A crash or no output is a problem, not a size of 0."""
+    r = run("-B", *args)
+    if r.returncode or not r.stdout.strip():
+        bad.append(f"{what} failed (exit {r.returncode}): " + ((r.stderr or "no output").strip().splitlines() or ["no output"])[-1][:300])
+    return r.stdout
+listing = output("Tools/lookup index", R/"Tools/lookup", "index")
 if "MISSING" in listing: bad += [x for x in listing.splitlines() if "MISSING" in x]
 if len(listing) > INDEX_LIMIT: bad.append(f"index is {len(listing)} characters, limit {INDEX_LIMIT}")
-start = run("-B", R/"Tools/context", "--start").stdout
+start = output("Tools/context --start", R/"Tools/context", "--start")
 if len(start) > START_LIMIT: bad.append(f"startup is {len(start)} characters, limit {START_LIMIT}")
-if ASSISTANTS.exists():
-    table = json.loads(ASSISTANTS.read_text())
+for file in filter(Path.exists, ASSISTANTS):
+    try: table = json.loads(file.read_text())
+    except ValueError as e: bad.append(f"{file} is not valid JSON: {e}"); continue
     for name, a in table.items():
         missing = [k for k in ("status", "consult", "flag", "public_only") if k not in a]
-        if missing: bad.append(f"assistant {name} lacks {missing}")
+        if missing: bad.append(f"{file}: assistant {name} lacks {missing}")
         other = a.get("backup")
         if other and (other not in table or table[other].get("public_only", True) != a.get("public_only", True)):
-            bad.append(f"assistant {name}: backup must exist and see the same privacy tier")
+            bad.append(f"{file}: assistant {name}: backup must exist and see the same privacy tier")
 for p in bad: print("PROBLEM:", p)
+lean, why = lean_path.find()
+print(f"Lean proofs checked with {lean}" if lean else f"Lean proofs NOT checked, those tests were skipped: {why}")
 print(f"startup {len(start)} of {START_LIMIT}, index {len(listing)} of {INDEX_LIMIT}")
 sys.exit(1 if bad else 0)

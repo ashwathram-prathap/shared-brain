@@ -1,3 +1,5 @@
 #!/bin/sh
 # Codex tasks stopped at a usage limit: status, take, or let the Mac job resume them.
-exec /usr/bin/python3 "$(dirname "$0")/../engine/relay.py" "$@"
+# Uses the copy kept outside this folder when there is one (see the README), else engine/.
+d="$HOME/.local/share/creator-relay"; [ -f "$d/relay.py" ] || d="$(dirname "$0")/../engine"
+exec /usr/bin/python3 "$d/relay.py" "$@"
